@@ -28,7 +28,7 @@ class AuthAcceptanceTest {
     private static final String DOG_JSON = "{\"name\":\"Rex\",\"breed\":\"Mixed\",\"birthYear\":2020}";
 
     @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:18-alpine");
 
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
