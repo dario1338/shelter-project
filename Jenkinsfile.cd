@@ -132,6 +132,19 @@ pipeline {
                         script {
                             render.prepareTests()
                             render.resolveInstances()
+                            // The version production runs now stays on the idle instance after the switch. The record
+                            // of this release names it, so that a fast rollback can confirm it goes back to exactly
+                            // that version. Not knowing it does not stop the release: the record then leaves it out
+                            // and a fast rollback asks for TARGET_BUILD.
+                            env.PREVIOUS_REVISION = ''
+                            try {
+                                if (render.probeHealthy("https://${env.ACTIVE_HOST}", 5)) {
+                                    env.PREVIOUS_REVISION = render.fetchRevision("https://${env.ACTIVE_HOST}") ?: ''
+                                }
+                            } catch (e) {
+                                echo "WARNING: could not read the revision of ${env.ACTIVE_HOST} (${e.getMessage()})."
+                            }
+                            echo "Production (${env.ACTIVE_HOST}) runs ${env.PREVIOUS_REVISION ?: 'an unknown revision'} before this release"
                         }
                     }
                 }
@@ -179,7 +192,7 @@ pipeline {
                                 }
 
                                 // Reached only when the release succeeded (the catch block always ends with error)
-                                render.recordRelease(env.COMMIT_FULL, env.RELEASE_DIGEST)
+                                render.recordRelease(env.COMMIT_FULL, env.RELEASE_DIGEST, 'release', env.PREVIOUS_REVISION)
                             }
                         }
                     }

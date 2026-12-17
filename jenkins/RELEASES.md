@@ -7,7 +7,7 @@ that build's record and deploys it, so it never relies on an image tag that can 
 | What | Where |
 |---|---|
 | Record | `release-record-<component>.json`, archived by the build (`archiveArtifacts`, with fingerprint) |
-| Fields | `commit` (40 characters), `digest` (`sha256:...`), `deployedAt` (UTC), `action` (`release` or `rollback`), `buildUrl`, `testsCommit` (commit of the tests that checked the version; records before 2026-11-26 and UI and proxy rollbacks, which run no test code, have none) |
+| Fields | `commit` (40 characters), `digest` (`sha256:...`), `deployedAt` (UTC), `action` (`release` or `rollback`), `buildUrl`, `testsCommit` (commit of the tests that checked the version; records before 2026-11-26 and UI and proxy rollbacks, which run no test code, have none), `previousRevision` (API only: the commit production ran just before this build switched traffic, which stays on the idle instance; left out when it could not be read, and in records written before the fast-rollback check) |
 | Written by | the delivery jobs `shelter-cd`, `shelter-cd-ui`, `shelter-cd-proxy` after the production release and its verification; the rollback jobs after a successful rollback |
 | Read by | the rollback jobs (`TARGET_BUILD` = number of a delivery build, copied with `copyArtifacts`) and the automatic restore after a failed release or rollback (last successful build of the delivery or rollback job) |
 | Code | `jenkins/render.groovy` (`recordRelease`, `releaseFromBuild`, `imageForRevision`), `jenkins/release-record.js` |
@@ -32,6 +32,11 @@ version it goes back to.
 
 - Only a build that completed a successful production release has a record, so only such a build can be chosen.
   A build that failed, was rolled back automatically or was never approved has none.
+- The fast path of the API rollback (no `TARGET_BUILD`) only switches traffic to the idle instance, and only
+  when that instance runs the `previousRevision` of the newest record of the last successful delivery or
+  rollback build. After a failed delivery the idle instance may hold the version that failed; it has no
+  record, so the revisions differ and the rollback stops before the approval and asks for `TARGET_BUILD`. It
+  also stops when the newest record has no `previousRevision`. The check is repeated after the approval.
 - If the record cannot be archived the release stays live and the build becomes UNSTABLE.
 - A delivery always goes by digest: `IMAGE_DIGEST` is required and the image must carry a valid signature,
   so there is no release by tag (and so no release without a record).

@@ -7,7 +7,7 @@ pipeline {
 
     parameters {
         string(name: 'TARGET_BUILD', defaultValue: '',
-               description: 'OPTIONAL: number of an earlier successful delivery build of the API (job shelter-cd) to roll back to. Leave empty to switch back to the version the idle instance currently holds (fast path).')
+               description: 'OPTIONAL: number of an earlier successful delivery build of the API (job shelter-cd) to roll back to. Leave empty to switch back to the version the idle instance currently holds (fast path), allowed only when that is the version production ran before the last successful release or rollback.')
     }
 
     options {
@@ -78,6 +78,16 @@ pipeline {
                                 if (idleRevision && idleRevision == env.ACTIVE_REVISION) {
                                     error "The idle instance runs the same revision as production (${idleRevision}), nothing to roll back to. Use TARGET_BUILD to pick an earlier release."
                                 }
+                                // After a failed delivery the idle instance may hold the version that failed. Go back
+                                // only to the version the newest successful release or rollback left there.
+                                def expected = render.previousProductionRevision()
+                                if (!expected) {
+                                    error "The record of the last successful release or rollback does not name the version that ran before it, so the version on the idle instance (${idleRevision ?: 'unknown'}) cannot be confirmed as an earlier release. Use TARGET_BUILD to pick an earlier release."
+                                }
+                                if (idleRevision != expected) {
+                                    error "The idle instance runs ${idleRevision ?: 'an unknown revision'}, but the last successful release or rollback left ${expected} there. It may hold a version that did not pass the pipeline (for example after a failed delivery). Use TARGET_BUILD to pick an earlier release."
+                                }
+                                env.FAST_TARGET = expected
                                 env.TARGET_DESCRIPTION = "the version held by the idle instance ${env.IDLE_HOST} (revision ${idleRevision ?: 'unknown'})"
                             }
                             echo "Rollback target: ${env.TARGET_DESCRIPTION}"
@@ -128,6 +138,10 @@ pipeline {
                         if (env.TARGET_COMMIT && revision && revision != env.TARGET_COMMIT) {
                             error "Idle instance reports revision ${revision}, expected ${env.TARGET_COMMIT}"
                         }
+                        // Fast path: the idle instance may have been changed while the approval was pending.
+                        if (!env.TARGET_COMMIT && revision != env.FAST_TARGET) {
+                            error "Idle instance reports revision ${revision ?: 'unknown'}, but ${env.FAST_TARGET} was checked and approved. Aborting, please run again."
+                        }
                         if (!revision) {
                             echo 'WARNING: the target version does not report a revision (no /api/info). Only health and routing will be verified.'
                         } else {
@@ -158,7 +172,8 @@ pipeline {
                         // Reached only when the rollback succeeded (the catch block above always ends with error).
                         // Without TARGET_BUILD the idle instance already held the version, so its digest comes from the records.
                         def rolledBackDigest = env.TARGET_DIGEST ?: (revision ? render.digestOf(render.imageForRevision(revision)) : '')
-                        render.recordRelease(env.TARGET_COMMIT ?: revision, rolledBackDigest, 'rollback')
+                        // The version production ran before this rollback is now on the idle instance.
+                        render.recordRelease(env.TARGET_COMMIT ?: revision, rolledBackDigest, 'rollback', env.ACTIVE_REVISION)
                     }
                 }
             }

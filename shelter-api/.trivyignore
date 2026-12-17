@@ -1,0 +1,4 @@
+# sqlite-libs 3.54.1-r0 comes from GnuPG in the eclipse-temurin base image and is not used by the API.
+# The fix (3.54.1-r1) is not yet published for Alpine 3.24 (checked 2026-12-17).
+# The entry expires on its own; after that the gate is strict again.
+CVE-2026-119586 exp:2026-12-24
