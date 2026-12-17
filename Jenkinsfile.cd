@@ -144,7 +144,9 @@ pipeline {
                             } catch (e) {
                                 echo "WARNING: could not read the revision of ${env.ACTIVE_HOST} (${e.getMessage()})."
                             }
-                            echo "Production (${env.ACTIVE_HOST}) runs ${env.PREVIOUS_REVISION ?: 'an unknown revision'} before this release"
+                            // Its digest, from the record that released it, so that a fast rollback to it is recorded too.
+                            env.PREVIOUS_DIGEST = render.digestForRevision(env.PREVIOUS_REVISION)
+                            echo "Production (${env.ACTIVE_HOST}) runs ${env.PREVIOUS_REVISION ?: 'an unknown revision'} (${env.PREVIOUS_DIGEST ?: 'digest unknown'}) before this release"
                         }
                     }
                 }
@@ -192,7 +194,7 @@ pipeline {
                                 }
 
                                 // Reached only when the release succeeded (the catch block always ends with error)
-                                render.recordRelease(env.COMMIT_FULL, env.RELEASE_DIGEST, 'release', env.PREVIOUS_REVISION)
+                                render.recordRelease(env.COMMIT_FULL, env.RELEASE_DIGEST, 'release', env.PREVIOUS_REVISION, env.PREVIOUS_DIGEST)
                             }
                         }
                     }
