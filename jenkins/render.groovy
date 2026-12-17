@@ -171,6 +171,17 @@ def releaseFromBuild(String number) {
 // newest successful delivery or rollback build recorded exactly that version, otherwise by tag
 // (weaker; a WARNING says so). Used to restore what ran before when a release or a rollback fails.
 def imageForRevision(String revision) {
+    def digest = recordedDigest(revision)
+    if (digest) {
+        return "${env.IMAGE_REPO}@${digest}"
+    }
+    echo "WARNING: no record for ${revision?.take(7)}, so the image is taken by tag, which is weaker than by digest."
+    return "${env.IMAGE_REPO}:${revision.take(7)}"
+}
+
+// Digest of the version with this revision (40 characters, or a prefix) when the newest successful delivery
+// or rollback build recorded exactly that version, otherwise ''.
+def recordedDigest(String revision) {
     if (revision && revision.length() >= 7 && revision != 'unknown') {
         for (job in [deliveryJob(), rollbackJob()]) {
             try {
@@ -180,7 +191,7 @@ def imageForRevision(String revision) {
                     def record = readRecord("record-source/${recordFile()}")
                     if (record.commit.startsWith(revision)) {
                         echo "Version ${revision.take(7)} was recorded by the last successful ${job} build, using its digest ${record.digest}"
-                        return "${env.IMAGE_REPO}@${record.digest}"
+                        return record.digest
                     }
                 }
             } catch (e) {
@@ -190,15 +201,15 @@ def imageForRevision(String revision) {
             }
         }
     }
-    echo "WARNING: no record for ${revision?.take(7)}, so the image is taken by tag, which is weaker than by digest."
-    return "${env.IMAGE_REPO}:${revision.take(7)}"
+    return ''
 }
 
-// The commit production ran before the newest successful release or rollback switched traffic: the version
-// that build left on the idle instance. Read from the records of the last successful delivery build and the
-// last successful rollback build, whichever is newer. Returns '' when there is no record or the newest one
-// does not say (records from before this field was added). Used by the fast path of the API rollback.
-def previousProductionRevision() {
+// The version production ran before the newest successful release or rollback switched traffic: the version
+// that build left on the idle instance, as [revision: <40 characters>, digest: sha256:...]. Read from the
+// records of the last successful delivery build and the last successful rollback build, whichever is newer.
+// A field is '' when there is no record or the newest one does not say (records from before the field was
+// added). Used by the fast path of the API rollback.
+def previousProduction() {
     def files = []
     sh 'rm -rf record-previous'
     def jobs = [deliveryJob(), rollbackJob()]
@@ -213,9 +224,27 @@ def previousProductionRevision() {
             files << "record-previous/${i}/${recordFile()}"
         }
     }
-    def previous = files ? sh(returnStdout: true, script: "node jenkins/release-record.js previous ${files.join(' ')}").trim() : ''
+    def fields = files ? sh(returnStdout: true, script: "node jenkins/release-record.js previous ${files.join(' ')}").trim().split(' ') : ['-', '-']
     sh 'rm -rf record-previous'
-    return previous
+    return [revision: fields[0] == '-' ? '' : fields[0], digest: fields[1] == '-' ? '' : fields[1]]
+}
+
+// The same for a full revision, for the previousDigest of a record. Never fails the build: the record is
+// only filled with it, and a release or rollback goes on without it ('' leaves the field out).
+def digestForRevision(String revision) {
+    if (!(revision ==~ /^[0-9a-f]{40}$/)) {
+        return ''
+    }
+    try {
+        def digest = recordedDigest(revision)
+        if (!digest) {
+            echo "No record names the digest of ${revision.take(7)}, so the record of this build leaves previousDigest out."
+        }
+        return digest
+    } catch (e) {
+        echo "WARNING: could not look up the digest of ${revision.take(7)} (${e.getMessage()})."
+        return ''
+    }
 }
 
 // The digest part of an image reference such as repo@sha256:..., or '' for a reference by tag.
@@ -227,7 +256,8 @@ def digestOf(String image) {
 // a failure here never rolls anything back: the build only becomes UNSTABLE.
 // previousRevision: the commit production ran before this build switched traffic, which stays on the idle
 // instance (API only; '' or a value that is not a full hash, such as 'unknown', leaves it out of the record).
-def recordRelease(String commit, String digest, String action = 'release', String previousRevision = '') {
+// previousDigest: the image digest of that version ('' leaves it out); a fast rollback to it then records it.
+def recordRelease(String commit, String digest, String action = 'release', String previousRevision = '', String previousDigest = '') {
     if (!digest || !commit) {
         echo "WARNING: this ${action} has no digest or no commit (it was done by tag or the version does not report a revision), so it is not recorded."
         return
@@ -237,9 +267,10 @@ def recordRelease(String commit, String digest, String action = 'release', Strin
         def file = recordFile()
         // The commit of the tests that checked this version ('' when no test code ran, as in the UI rollback).
         def previous = (previousRevision ==~ /^[0-9a-f]{40}$/) ? previousRevision : ''
+        def previousImage = (previous && previousDigest ==~ /^sha256:[0-9a-f]{64}$/) ? previousDigest : ''
         withEnv(["REC_COMMIT=${commit}", "REC_DIGEST=${digest}", "REC_TIME=${stamp}", "REC_URL=${env.BUILD_URL}", "REC_FILE=${file}",
-                 "REC_ACTION=${action}", "REC_TESTS=${env.TESTS_REVISION ?: ''}", "REC_PREVIOUS=${previous}"]) {
-            sh 'node jenkins/release-record.js entry "$REC_COMMIT" "$REC_DIGEST" "$REC_TIME" "$REC_URL" "$REC_ACTION" "$REC_TESTS" "$REC_PREVIOUS" > "$REC_FILE"'
+                 "REC_ACTION=${action}", "REC_TESTS=${env.TESTS_REVISION ?: ''}", "REC_PREVIOUS=${previous}", "REC_PREVIOUS_DIGEST=${previousImage}"]) {
+            sh 'node jenkins/release-record.js entry "$REC_COMMIT" "$REC_DIGEST" "$REC_TIME" "$REC_URL" "$REC_ACTION" "$REC_TESTS" "$REC_PREVIOUS" "$REC_PREVIOUS_DIGEST" > "$REC_FILE"'
         }
         archiveArtifacts artifacts: file, fingerprint: true
         echo "Recorded ${componentName()} ${action} ${commit.take(7)} (${digest}) with build #${env.BUILD_NUMBER}"
