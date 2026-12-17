@@ -3,12 +3,19 @@
 // (archiveArtifacts); a rollback copies it from the build it is asked to go back to (copyArtifacts).
 // Used by jenkins/render.groovy. Kept as a script (not Groovy) so it can be run and tested outside Jenkins.
 //
-//   entry <commit> <digest> <deployedAt> <buildUrl> [action] [testsCommit]
+//   entry <commit> <digest> <deployedAt> <buildUrl> [action] [testsCommit] [previousRevision]
 //                                                              print one record (validated);
 //                                                              action is release (default) or rollback;
 //                                                              testsCommit is the commit of the tests that
-//                                                              checked it (left out when empty)
+//                                                              checked it (left out when empty);
+//                                                              previousRevision is the commit production ran
+//                                                              just before this release or rollback switched
+//                                                              traffic, the version left on the idle instance
+//                                                              (left out when empty or unknown)
 //   get   <file> <commit|digest>                               print one field of a record (validated)
+//   previous <file>...                                         print previousRevision of the newest of these
+//                                                              records (by deployedAt), or an empty line when
+//                                                              that record has none
 //   restore <commit> <detectedAt> <restoredAt> <buildUrl> <test>  print one restore event (validated):
 //                                                              an automatic rollback, from the failed check
 //                                                              to the previous version serving again;
@@ -35,27 +42,41 @@ function validate(record) {
   if (record.testsCommit !== undefined && !COMMIT.test(record.testsCommit)) {
     fail('testsCommit must be a full 40-character hash');
   }
+  // Records written before the fast-rollback check was added have no previousRevision.
+  if (record.previousRevision !== undefined && !COMMIT.test(record.previousRevision)) {
+    fail('previousRevision must be a full 40-character hash');
+  }
   return record;
 }
 
-const [command, ...args] = process.argv.slice(2);
-
-if (command === 'entry') {
-  const [commit, digest, deployedAt, buildUrl, action = 'release', testsCommit = ''] = args;
-  const record = { commit, digest, deployedAt, action, buildUrl: buildUrl || '' };
-  if (testsCommit) record.testsCommit = testsCommit;
-  validate(record);
-  process.stdout.write(JSON.stringify(record, null, 2) + '\n');
-} else if (command === 'get') {
-  const [file, field] = args;
-  if (!['commit', 'digest'].includes(field)) fail('field must be commit or digest');
+function readValid(file) {
   let record;
   try {
     record = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (e) {
     fail(`cannot read ${file}: ${e.message}`);
   }
-  process.stdout.write(validate(record)[field] + '\n');
+  return validate(record);
+}
+
+const [command, ...args] = process.argv.slice(2);
+
+if (command === 'entry') {
+  const [commit, digest, deployedAt, buildUrl, action = 'release', testsCommit = '', previousRevision = ''] = args;
+  const record = { commit, digest, deployedAt, action, buildUrl: buildUrl || '' };
+  if (testsCommit) record.testsCommit = testsCommit;
+  if (previousRevision) record.previousRevision = previousRevision;
+  validate(record);
+  process.stdout.write(JSON.stringify(record, null, 2) + '\n');
+} else if (command === 'get') {
+  const [file, field] = args;
+  if (!['commit', 'digest'].includes(field)) fail('field must be commit or digest');
+  process.stdout.write(readValid(file)[field] + '\n');
+} else if (command === 'previous') {
+  if (args.length === 0) fail('previous needs at least one record file');
+  // deployedAt has one fixed format in UTC, so comparing the strings compares the times.
+  const newest = args.map(readValid).reduce((a, b) => (b.deployedAt > a.deployedAt ? b : a));
+  process.stdout.write((newest.previousRevision || '') + '\n');
 } else if (command === 'restore') {
   const [commit, detectedAt, restoredAt, buildUrl, test] = args;
   if (!COMMIT.test(commit || '')) fail('commit must be a full 40-character hash');
@@ -67,5 +88,5 @@ if (command === 'entry') {
   const event = { commit, detectedAt, restoredAt, testRollback: test === 'true', buildUrl: buildUrl || '' };
   process.stdout.write(JSON.stringify(event, null, 2) + '\n');
 } else {
-  fail('usage: entry|get|restore (see the comment at the top of the file)');
+  fail('usage: entry|get|previous|restore (see the comment at the top of the file)');
 }

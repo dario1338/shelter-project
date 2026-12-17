@@ -194,6 +194,30 @@ def imageForRevision(String revision) {
     return "${env.IMAGE_REPO}:${revision.take(7)}"
 }
 
+// The commit production ran before the newest successful release or rollback switched traffic: the version
+// that build left on the idle instance. Read from the records of the last successful delivery build and the
+// last successful rollback build, whichever is newer. Returns '' when there is no record or the newest one
+// does not say (records from before this field was added). Used by the fast path of the API rollback.
+def previousProductionRevision() {
+    def files = []
+    sh 'rm -rf record-previous'
+    def jobs = [deliveryJob(), rollbackJob()]
+    for (int i = 0; i < jobs.size(); i++) {
+        def job = jobs[i]
+        try {
+            copyArtifacts(projectName: job, selector: lastSuccessful(), filter: recordFile(), target: "record-previous/${i}", optional: true)
+        } catch (e) {
+            echo "WARNING: could not read the record of ${job} (${e.getMessage()})."
+        }
+        if (fileExists("record-previous/${i}/${recordFile()}")) {
+            files << "record-previous/${i}/${recordFile()}"
+        }
+    }
+    def previous = files ? sh(returnStdout: true, script: "node jenkins/release-record.js previous ${files.join(' ')}").trim() : ''
+    sh 'rm -rf record-previous'
+    return previous
+}
+
 // The digest part of an image reference such as repo@sha256:..., or '' for a reference by tag.
 def digestOf(String image) {
     return image.contains('@') ? image.substring(image.indexOf('@') + 1) : ''
@@ -201,7 +225,9 @@ def digestOf(String image) {
 
 // Archives the record of this release (or rollback) with the build. It is already live when this runs, so
 // a failure here never rolls anything back: the build only becomes UNSTABLE.
-def recordRelease(String commit, String digest, String action = 'release') {
+// previousRevision: the commit production ran before this build switched traffic, which stays on the idle
+// instance (API only; '' or a value that is not a full hash, such as 'unknown', leaves it out of the record).
+def recordRelease(String commit, String digest, String action = 'release', String previousRevision = '') {
     if (!digest || !commit) {
         echo "WARNING: this ${action} has no digest or no commit (it was done by tag or the version does not report a revision), so it is not recorded."
         return
@@ -210,9 +236,10 @@ def recordRelease(String commit, String digest, String action = 'release') {
         def stamp = utcNow()
         def file = recordFile()
         // The commit of the tests that checked this version ('' when no test code ran, as in the UI rollback).
+        def previous = (previousRevision ==~ /^[0-9a-f]{40}$/) ? previousRevision : ''
         withEnv(["REC_COMMIT=${commit}", "REC_DIGEST=${digest}", "REC_TIME=${stamp}", "REC_URL=${env.BUILD_URL}", "REC_FILE=${file}",
-                 "REC_ACTION=${action}", "REC_TESTS=${env.TESTS_REVISION ?: ''}"]) {
-            sh 'node jenkins/release-record.js entry "$REC_COMMIT" "$REC_DIGEST" "$REC_TIME" "$REC_URL" "$REC_ACTION" "$REC_TESTS" > "$REC_FILE"'
+                 "REC_ACTION=${action}", "REC_TESTS=${env.TESTS_REVISION ?: ''}", "REC_PREVIOUS=${previous}"]) {
+            sh 'node jenkins/release-record.js entry "$REC_COMMIT" "$REC_DIGEST" "$REC_TIME" "$REC_URL" "$REC_ACTION" "$REC_TESTS" "$REC_PREVIOUS" > "$REC_FILE"'
         }
         archiveArtifacts artifacts: file, fingerprint: true
         echo "Recorded ${componentName()} ${action} ${commit.take(7)} (${digest}) with build #${env.BUILD_NUMBER}"
