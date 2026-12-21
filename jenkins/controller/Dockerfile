@@ -3,7 +3,7 @@
 # - Base image: the same LTS line that runs in production today.
 # - Plugins: every plugin (including dependencies) at an exact version, see plugins.txt.
 # - Configuration: JCasC files and the Job DSL script from ./casc (no secrets in them).
-FROM jenkins/jenkins:2.580.2-lts-jdk21
+FROM jenkins/jenkins:2.580.3-lts-jdk21
 
 # The setup wizard is not needed: the admin user comes from JCasC.
 # The inbound agent port is closed in casc/00-system.yaml (slaveAgentPort: -1).
